@@ -115,12 +115,12 @@ int starkecdsaBytesFromBase64(const char *base64, unsigned char **out, size_t *o
         }
         /* data after padding is not base64 */
         if (padding > 0) {
-            free(buffer);
+            starkecdsa_free_secret(buffer, length / 4 * 3 + 4);
             return STARKECDSA_ERROR_ENCODING;
         }
         value = valueFromBase64Digit(digit);
         if (value < 0) {
-            free(buffer);
+            starkecdsa_free_secret(buffer, length / 4 * 3 + 4);
             return STARKECDSA_ERROR_ENCODING;
         }
         dataCharacters++;
@@ -136,22 +136,22 @@ int starkecdsaBytesFromBase64(const char *base64, unsigned char **out, size_t *o
        and 4k+1 cannot occur */
     switch (dataCharacters % 4) {
     case 0:
-        if (padding != 0) { free(buffer); return STARKECDSA_ERROR_ENCODING; }
+        if (padding != 0) { starkecdsa_free_secret(buffer, length / 4 * 3 + 4); return STARKECDSA_ERROR_ENCODING; }
         break;
     case 2:
-        if (padding != 2) { free(buffer); return STARKECDSA_ERROR_ENCODING; }
+        if (padding != 2) { starkecdsa_free_secret(buffer, length / 4 * 3 + 4); return STARKECDSA_ERROR_ENCODING; }
         break;
     case 3:
-        if (padding != 1) { free(buffer); return STARKECDSA_ERROR_ENCODING; }
+        if (padding != 1) { starkecdsa_free_secret(buffer, length / 4 * 3 + 4); return STARKECDSA_ERROR_ENCODING; }
         break;
     default:
-        free(buffer);
+        starkecdsa_free_secret(buffer, length / 4 * 3 + 4);
         return STARKECDSA_ERROR_ENCODING;
     }
     /* leftover bits of a partial quantum must be zero, or two different
        strings decode to the same bytes */
     if (bits > 0 && (accumulator & ((1u << bits) - 1u)) != 0) {
-        free(buffer);
+        starkecdsa_free_secret(buffer, length / 4 * 3 + 4);
         return STARKECDSA_ERROR_ENCODING;
     }
 

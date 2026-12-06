@@ -35,7 +35,7 @@ int starkecdsaPemWrite(const char *label, const unsigned char *der, size_t derLe
     total = (11 + strlen(label) + 6) * 2 + base64Length + lines + 8;
     buffer = (char *)malloc(total);
     if (buffer == NULL) {
-        free(base64);
+        starkecdsa_free_secret(base64, base64Length);
         return STARKECDSA_ERROR_MEMORY;
     }
 

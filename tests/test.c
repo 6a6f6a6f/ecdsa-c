@@ -318,6 +318,24 @@ static void testMalformed(void)
     check("null arguments are rejected rather than dereferenced",
           starkecdsa_sign(NULL, 0, NULL, NULL) == STARKECDSA_ERROR_ARGUMENT, NULL);
 
+    {
+        char *text = (char *)publicKey;
+        unsigned char *der = (unsigned char *)publicKey;
+        size_t derLength = 77;
+        check("public key string output is cleared on invalid key",
+              starkecdsa_public_key_to_string(NULL, &text) == STARKECDSA_ERROR_ARGUMENT && text == NULL, NULL);
+        check("public key PEM output is cleared on invalid key",
+              (text = (char *)publicKey,
+               starkecdsa_public_key_to_pem(NULL, &text) == STARKECDSA_ERROR_ARGUMENT && text == NULL), NULL);
+        check("public key DER outputs are cleared on invalid key",
+              starkecdsa_public_key_to_der(NULL, &der, &derLength) == STARKECDSA_ERROR_ARGUMENT
+              && der == NULL && derLength == 0, NULL);
+        check("private key output is cleared on invalid input",
+              (rejected = privateKey,
+               starkecdsa_private_key_from_pem(NULL, &rejected) == STARKECDSA_ERROR_ARGUMENT
+               && rejected == NULL), NULL);
+    }
+
     starkecdsa_public_key_free(publicKey);
     starkecdsa_private_key_free(privateKey);
 }

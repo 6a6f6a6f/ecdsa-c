@@ -40,10 +40,13 @@ int starkecdsa_public_key_from_string(const char *hex, starkecdsa_public_key **o
     const char *cursor;
     int status;
 
-    if (hex == NULL || out == NULL) {
+    if (out == NULL) {
         return STARKECDSA_ERROR_ARGUMENT;
     }
     *out = NULL;
+    if (hex == NULL) {
+        return STARKECDSA_ERROR_ARGUMENT;
+    }
     cursor = hex;
     /* The sibling libraries print the encoded form as "0004" + X + Y. */
     if (strlen(cursor) == STARKECDSA_POINT_BYTES * 2 + 4 && strncmp(cursor, "0004", 4) == 0) {
@@ -68,10 +71,13 @@ int starkecdsa_public_key_from_compressed(const char *hex, starkecdsa_public_key
     secp256k1_pubkey pubkey;
     int status;
 
-    if (hex == NULL || out == NULL) {
+    if (out == NULL) {
         return STARKECDSA_ERROR_ARGUMENT;
     }
     *out = NULL;
+    if (hex == NULL) {
+        return STARKECDSA_ERROR_ARGUMENT;
+    }
     if (ctx == NULL) {
         return STARKECDSA_ERROR_ENTROPY;
     }
@@ -99,10 +105,13 @@ int starkecdsa_public_key_from_der(const unsigned char *der, size_t der_len, sta
     unsigned char point[STARKECDSA_POINT_BYTES];
     int status;
 
-    if (der == NULL || out == NULL) {
+    if (out == NULL) {
         return STARKECDSA_ERROR_ARGUMENT;
     }
     *out = NULL;
+    if (der == NULL) {
+        return STARKECDSA_ERROR_ARGUMENT;
+    }
     status = starkecdsaDerReadPublicKey(der, der_len, point);
     if (status != STARKECDSA_OK) {
         return status;
@@ -116,10 +125,13 @@ int starkecdsa_public_key_from_pem(const char *pem, starkecdsa_public_key **out)
     size_t derLength = 0;
     int status;
 
-    if (pem == NULL || out == NULL) {
+    if (out == NULL) {
         return STARKECDSA_ERROR_ARGUMENT;
     }
     *out = NULL;
+    if (pem == NULL) {
+        return STARKECDSA_ERROR_ARGUMENT;
+    }
     status = starkecdsaPemRead(pem, PEM_LABEL, &der, &derLength);
     if (status != STARKECDSA_OK) {
         return status;
@@ -131,7 +143,11 @@ int starkecdsa_public_key_from_pem(const char *pem, starkecdsa_public_key **out)
 
 int starkecdsa_public_key_to_string(const starkecdsa_public_key *key, char **out)
 {
-    if (key == NULL || out == NULL) {
+    if (out == NULL) {
+        return STARKECDSA_ERROR_ARGUMENT;
+    }
+    *out = NULL;
+    if (key == NULL) {
         return STARKECDSA_ERROR_ARGUMENT;
     }
     return starkecdsaAllocHexFromBytes(key->point, STARKECDSA_POINT_BYTES, out);
@@ -145,10 +161,13 @@ int starkecdsa_public_key_to_compressed(const starkecdsa_public_key *key, char *
     size_t compressedLength = sizeof(compressed);
     secp256k1_pubkey pubkey;
 
-    if (key == NULL || out == NULL) {
+    if (out == NULL) {
         return STARKECDSA_ERROR_ARGUMENT;
     }
     *out = NULL;
+    if (key == NULL) {
+        return STARKECDSA_ERROR_ARGUMENT;
+    }
     if (ctx == NULL) {
         return STARKECDSA_ERROR_ENTROPY;
     }
@@ -165,7 +184,15 @@ int starkecdsa_public_key_to_compressed(const starkecdsa_public_key *key, char *
 
 int starkecdsa_public_key_to_der(const starkecdsa_public_key *key, unsigned char **out, size_t *out_len)
 {
-    if (key == NULL || out == NULL || out_len == NULL) {
+    if (out == NULL) {
+        return STARKECDSA_ERROR_ARGUMENT;
+    }
+    *out = NULL;
+    if (out_len == NULL) {
+        return STARKECDSA_ERROR_ARGUMENT;
+    }
+    *out_len = 0;
+    if (key == NULL) {
         return STARKECDSA_ERROR_ARGUMENT;
     }
     return starkecdsaDerWritePublicKey(key->point, out, out_len);
@@ -177,7 +204,11 @@ int starkecdsa_public_key_to_pem(const starkecdsa_public_key *key, char **out)
     size_t derLength = 0;
     int status;
 
-    if (key == NULL || out == NULL) {
+    if (out == NULL) {
+        return STARKECDSA_ERROR_ARGUMENT;
+    }
+    *out = NULL;
+    if (key == NULL) {
         return STARKECDSA_ERROR_ARGUMENT;
     }
     status = starkecdsa_public_key_to_der(key, &der, &derLength);
