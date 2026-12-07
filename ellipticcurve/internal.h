@@ -14,6 +14,9 @@
 #define STARKECDSA_SECRET_BYTES 32
 #define STARKECDSA_POINT_BYTES 64
 #define STARKECDSA_SHA256_BYTES 32
+#define STARKECDSA_MAX_SCALAR_BYTES 48
+/* SEQUENCE header, then two INTEGERs of at most tag, length, sign byte and 48 */
+#define STARKECDSA_MAX_SIGNATURE_DER_BYTES 104
 
 struct starkecdsa_private_key {
     unsigned char secret[STARKECDSA_SECRET_BYTES];
@@ -78,6 +81,11 @@ int starkecdsaDerReadPrivateKey(const unsigned char *der, size_t length,
 
 int starkecdsaDerWritePublicKey(const unsigned char *point, unsigned char **out, size_t *outLength);
 int starkecdsaDerReadPublicKey(const unsigned char *der, size_t length, unsigned char *point);
+
+/* r and s are right-aligned in STARKECDSA_MAX_SCALAR_BYTES; out has room for
+   STARKECDSA_MAX_SIGNATURE_DER_BYTES. */
+void starkecdsaDerWriteSignature(const unsigned char *r, const unsigned char *s, unsigned char *out, size_t *outLength);
+int starkecdsaDerReadSignature(const unsigned char *der, size_t length, unsigned char *r, unsigned char *s);
 
 /* utils/pem.c */
 

@@ -17,6 +17,7 @@
 
 #include "starkecdsa.h"
 #include "../ellipticcurve/internal.h"
+#include "secp256k1.h"
 
 static int passed;
 static int failed;
@@ -435,6 +436,117 @@ static void testRoundTrips(void)
     starkecdsa_private_key_free(privateKey);
 }
 
+/* ------------------------------------------------------- signature codec */
+
+/* Where the 32-byte secp256k1 value sits inside a stored r or s. */
+#define SECP256K1_OFFSET (sizeof(((starkecdsa_signature *)0)->r) - 32)
+
+/*
+ * The DER codec replaced libsecp256k1's parse_der and serialize_der, so it must
+ * keep producing exactly the bytes libsecp256k1 produced, and read them back to
+ * the same bytes.
+ */
+static int encodesLikeLibsecp256k1(const starkecdsa_signature *signature)
+{
+    const secp256k1_context *ctx = (const secp256k1_context *)starkecdsaContext();
+    secp256k1_ecdsa_signature parsed;
+    starkecdsa_signature *reread = NULL;
+    unsigned char compact[64];
+    unsigned char expected[80];
+    size_t expectedLength = sizeof(expected);
+    unsigned char *der = NULL;
+    unsigned char *again = NULL;
+    size_t derLength = 0;
+    size_t againLength = 0;
+    int same;
+
+    memcpy(compact, signature->r + SECP256K1_OFFSET, 32);
+    memcpy(compact + 32, signature->s + SECP256K1_OFFSET, 32);
+    if (ctx == NULL
+        || !secp256k1_ecdsa_signature_parse_compact(ctx, &parsed, compact)
+        || !secp256k1_ecdsa_signature_serialize_der(ctx, expected, &expectedLength, &parsed)
+        || starkecdsa_signature_to_der(signature, 0, &der, &derLength) != STARKECDSA_OK) {
+        return 0;
+    }
+    same = derLength == expectedLength && memcmp(der, expected, derLength) == 0
+        && starkecdsa_signature_from_der(expected, expectedLength, 0, &reread) == STARKECDSA_OK
+        && starkecdsa_signature_to_der(reread, 0, &again, &againLength) == STARKECDSA_OK
+        && againLength == expectedLength && memcmp(again, expected, againLength) == 0;
+    starkecdsa_free(der);
+    starkecdsa_free(again);
+    starkecdsa_signature_free(reread);
+    return same;
+}
+
+static void testSignatureCodec(void)
+{
+    /* r and s pairs at the edges of the encoding: a high first byte that needs
+       the sign byte, leading zero bytes, the smallest value and N - 1. */
+    static const char *edges[][2] = {
+        {"1", "fffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364140"},
+        {"8000000000000000000000000000000000000000000000000000000000000000", "7f"},
+        {"80", "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"},
+        {"0080ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "00000001"},
+        {"00007fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "ff"}
+    };
+    static const unsigned char negative[] = {0x30, 0x06, 0x02, 0x01, 0x80, 0x02, 0x01, 0x01};
+    static const unsigned char padded[] = {0x30, 0x07, 0x02, 0x02, 0x00, 0x01, 0x02, 0x01, 0x01};
+    static const unsigned char empty[] = {0x30, 0x05, 0x02, 0x00, 0x02, 0x01, 0x01};
+    static const unsigned char trailing[] = {0x30, 0x08, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01, 0x05, 0x00};
+    unsigned char wide[2 + 2 + 49 + 3];
+    starkecdsa_private_key *privateKey = NULL;
+    starkecdsa_signature *probe = NULL;
+    char message[32];
+    int matches = 0;
+    int index;
+
+    startGroup("Signature codec");
+
+    starkecdsa_private_key_new(&privateKey);
+    for (index = 0; index < 64; index++) {
+        starkecdsa_signature *signature = NULL;
+        snprintf(message, sizeof(message), "codec %d", index);
+        if (starkecdsa_sign((const unsigned char *)message, strlen(message), privateKey, &signature) == STARKECDSA_OK
+            && encodesLikeLibsecp256k1(signature)) {
+            matches++;
+        }
+        starkecdsa_signature_free(signature);
+    }
+    check("64 fresh signatures encode byte for byte as libsecp256k1 encodes them", matches == 64, NULL);
+    starkecdsa_private_key_free(privateKey);
+
+    matches = 0;
+    for (index = 0; index < 5; index++) {
+        starkecdsa_signature signature;
+        memset(&signature, 0, sizeof(signature));
+        starkecdsaBytesFromHex(edges[index][0], signature.r, sizeof(signature.r));
+        starkecdsaBytesFromHex(edges[index][1], signature.s, sizeof(signature.s));
+        signature.recoveryId = -1;
+        matches += encodesLikeLibsecp256k1(&signature);
+    }
+    check("edge-width integers encode as libsecp256k1 encodes them", matches == 5, NULL);
+
+    /* 49 significant bytes: wider than any supported order */
+    memset(wide, 0x01, sizeof(wide));
+    wide[0] = 0x30;
+    wide[1] = (unsigned char)(sizeof(wide) - 2);
+    wide[2] = 0x02;
+    wide[3] = 0x31;
+    wide[53] = 0x02;
+    wide[54] = 0x01;
+
+    check("a negative integer is refused with a range error",
+          starkecdsa_signature_from_der(negative, sizeof(negative), 0, &probe) == STARKECDSA_ERROR_RANGE && probe == NULL, NULL);
+    check("a redundant leading zero byte is refused with a range error",
+          starkecdsa_signature_from_der(padded, sizeof(padded), 0, &probe) == STARKECDSA_ERROR_RANGE && probe == NULL, NULL);
+    check("an integer wider than 48 bytes is refused with a range error",
+          starkecdsa_signature_from_der(wide, sizeof(wide), 0, &probe) == STARKECDSA_ERROR_RANGE && probe == NULL, NULL);
+    check("an empty integer is refused as an encoding error",
+          starkecdsa_signature_from_der(empty, sizeof(empty), 0, &probe) == STARKECDSA_ERROR_ENCODING && probe == NULL, NULL);
+    check("a third element inside the SEQUENCE is refused as an encoding error",
+          starkecdsa_signature_from_der(trailing, sizeof(trailing), 0, &probe) == STARKECDSA_ERROR_ENCODING && probe == NULL, NULL);
+}
+
 /* ------------------------------------------------ review negative cases */
 
 #if !defined(_WIN32)
@@ -635,6 +747,7 @@ int main(void)
     testSignVerify();
     testMalformed();
     testRoundTrips();
+    testSignatureCodec();
     testHardening();
 
     printf("\n%s\n", "------------------------------------------------------------");

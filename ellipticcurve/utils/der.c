@@ -1,5 +1,6 @@
 /*
- * Just enough DER for the two shapes Stark key files use. This is not a
+ * Just enough DER for the two shapes Stark key files use and for the ECDSA
+ * signature. This is not a
  * general ASN.1 parser and should not become one: every length is bounded,
  * every tag is checked, every structure must consume exactly its input, and
  * the two SEC1 containers are required rather than optional, because these
@@ -14,6 +15,9 @@
  * Public key, SubjectPublicKeyInfo:
  *   SEQUENCE { SEQUENCE { OID ecPublicKey, OID curve },
  *              BIT STRING 00 04 X Y }
+ *
+ * Signature, ECDSA-Sig-Value:
+ *   SEQUENCE { INTEGER r, INTEGER s }
  */
 
 #include <stdlib.h>
@@ -271,6 +275,77 @@ int starkecdsaDerReadPublicKey(const unsigned char *der, size_t available, unsig
     return readPointBitString(body + consumed, bodyLength - consumed, point);
 }
 
+/*
+ * The value of one signature INTEGER, right-aligned into
+ * STARKECDSA_MAX_SCALAR_BYTES. Zero, a negative value, a redundant leading
+ * zero byte and anything wider than the widest supported order can never be a
+ * valid r or s, so they are refused here rather than stored rewritten. Whether
+ * the value is below the order is for verify to decide: only the key knows the
+ * curve.
+ */
+static int readSignatureScalar(const unsigned char *body, size_t length, unsigned char *value)
+{
+    if (length == 0) {
+        return STARKECDSA_ERROR_ENCODING;
+    }
+    if ((body[0] & 0x80u) != 0) {
+        return STARKECDSA_ERROR_RANGE;
+    }
+    /* a leading zero byte is allowed only in front of a high bit */
+    if (body[0] == 0x00 && length > 1 && (body[1] & 0x80u) == 0) {
+        return STARKECDSA_ERROR_RANGE;
+    }
+    if (body[0] == 0x00 && length > 1) {
+        body++;
+        length--;
+    }
+    if (length > STARKECDSA_MAX_SCALAR_BYTES) {
+        return STARKECDSA_ERROR_RANGE;
+    }
+    memset(value, 0, STARKECDSA_MAX_SCALAR_BYTES);
+    memcpy(value + (STARKECDSA_MAX_SCALAR_BYTES - length), body, length);
+    if (starkecdsaIsZeroBytes(value, STARKECDSA_MAX_SCALAR_BYTES)) {
+        return STARKECDSA_ERROR_RANGE;
+    }
+    return STARKECDSA_OK;
+}
+
+/* The structure is checked whole before either value, so a malformed encoding
+   is always STARKECDSA_ERROR_ENCODING whatever its integers hold. */
+int starkecdsaDerReadSignature(const unsigned char *der, size_t available, unsigned char *r, unsigned char *s)
+{
+    const unsigned char *body = NULL;
+    const unsigned char *rBody = NULL;
+    const unsigned char *sBody = NULL;
+    size_t bodyLength = 0;
+    size_t rLength = 0;
+    size_t sLength = 0;
+    size_t rConsumed = 0;
+    size_t sConsumed = 0;
+    int status;
+
+    status = starkecdsaDerReadSequence(der, available, &body, &bodyLength);
+    if (status != STARKECDSA_OK) {
+        return status;
+    }
+    status = starkecdsaDerReadTag(body, bodyLength, TAG_INTEGER, &rBody, &rLength, &rConsumed);
+    if (status != STARKECDSA_OK) {
+        return status;
+    }
+    status = starkecdsaDerReadTag(body + rConsumed, bodyLength - rConsumed, TAG_INTEGER, &sBody, &sLength, &sConsumed);
+    if (status != STARKECDSA_OK) {
+        return status;
+    }
+    if (rConsumed + sConsumed != bodyLength) {
+        return STARKECDSA_ERROR_ENCODING;
+    }
+    status = readSignatureScalar(rBody, rLength, r);
+    if (status != STARKECDSA_OK) {
+        return status;
+    }
+    return readSignatureScalar(sBody, sLength, s);
+}
+
 /* ------------------------------------------------------------------ writing */
 
 static size_t lengthHeaderSize(size_t length)
@@ -384,4 +459,39 @@ int starkecdsaDerWritePublicKey(const unsigned char *point, unsigned char **out,
     *out = buffer;
     *outLength = offset;
     return STARKECDSA_OK;
+}
+
+/* Minimal two's complement: leading zero bytes dropped, one put back when the
+   first remaining byte has its high bit set, so the value stays positive. */
+static size_t writeSignatureScalar(unsigned char *out, const unsigned char *value)
+{
+    size_t skip = 0;
+    size_t length;
+    size_t offset = 0;
+    int highBit;
+
+    while (skip < STARKECDSA_MAX_SCALAR_BYTES - 1 && value[skip] == 0x00) {
+        skip++;
+    }
+    length = STARKECDSA_MAX_SCALAR_BYTES - skip;
+    highBit = (value[skip] & 0x80u) != 0;
+
+    out[offset++] = TAG_INTEGER;
+    out[offset++] = (unsigned char)(length + (highBit ? 1 : 0));
+    if (highBit) {
+        out[offset++] = 0x00;
+    }
+    memcpy(out + offset, value + skip, length);
+    return offset + length;
+}
+
+void starkecdsaDerWriteSignature(const unsigned char *r, const unsigned char *s, unsigned char *out, size_t *outLength)
+{
+    size_t bodyLength = writeSignatureScalar(out + 2, r);
+
+    bodyLength += writeSignatureScalar(out + 2 + bodyLength, s);
+    out[0] = TAG_SEQUENCE;
+    /* at most 102 bytes, so always the short form */
+    out[1] = (unsigned char)bodyLength;
+    *outLength = 2 + bodyLength;
 }
