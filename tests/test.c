@@ -318,6 +318,15 @@ static void testMalformed(void)
     check("null arguments are rejected rather than dereferenced",
           starkecdsa_sign(NULL, 0, NULL, NULL) == STARKECDSA_ERROR_ARGUMENT, NULL);
 
+    signature = (starkecdsa_signature *)publicKey;
+    check("sign clears output on invalid key",
+          starkecdsa_sign((const unsigned char *)message, strlen(message), NULL, &signature)
+          == STARKECDSA_ERROR_ARGUMENT && signature == NULL, NULL);
+    signature = (starkecdsa_signature *)publicKey;
+    check("sign clears output on invalid message",
+          starkecdsa_sign(NULL, 1, privateKey, &signature)
+          == STARKECDSA_ERROR_ARGUMENT && signature == NULL, NULL);
+
     {
         char *text = (char *)publicKey;
         unsigned char *der = (unsigned char *)publicKey;
