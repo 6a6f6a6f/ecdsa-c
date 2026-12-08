@@ -11,31 +11,54 @@
 #include <stddef.h>
 #include "starkecdsa.h"
 
+/* secp256k1 widths, the ones libsecp256k1 takes */
 #define STARKECDSA_SECRET_BYTES 32
 #define STARKECDSA_POINT_BYTES 64
 #define STARKECDSA_SHA256_BYTES 32
+#define STARKECDSA_SHA384_BYTES 48
+/* the widest curve, secp384r1 */
 #define STARKECDSA_MAX_SCALAR_BYTES 48
+#define STARKECDSA_MAX_POINT_BYTES 96
 /* SEQUENCE header, then two INTEGERs of at most tag, length, sign byte and 48 */
 #define STARKECDSA_MAX_SIGNATURE_DER_BYTES 104
+/* nist.c copies a curve's name, terminator included, into a buffer this wide */
+#define STARKECDSA_GROUP_NAME_BYTES 16
 
+/* The secret fills the curve's first scalarBytes; the rest stays zero. */
 struct starkecdsa_private_key {
-    unsigned char secret[STARKECDSA_SECRET_BYTES];
+    int curve;
+    unsigned char secret[STARKECDSA_MAX_SCALAR_BYTES];
 };
 
+/* X then Y, scalarBytes each: every supported field is as wide as its order. */
 struct starkecdsa_public_key {
-    unsigned char point[STARKECDSA_POINT_BYTES];
+    int curve;
+    unsigned char point[STARKECDSA_MAX_POINT_BYTES];
 };
 
+/* Right-aligned, so a value compares against any curve's order. */
 struct starkecdsa_signature {
-    unsigned char r[STARKECDSA_SECRET_BYTES];
-    unsigned char s[STARKECDSA_SECRET_BYTES];
+    unsigned char r[STARKECDSA_MAX_SCALAR_BYTES];
+    unsigned char s[STARKECDSA_MAX_SCALAR_BYTES];
     int recoveryId;
 };
 
-/* curve.c -- secp256k1 constants and the shared libsecp256k1 context */
+/* curve.c -- the curve table and the shared libsecp256k1 context */
 
-extern const unsigned char starkecdsaCurveOrder[STARKECDSA_SECRET_BYTES];
-extern const unsigned char starkecdsaCurveOidDer[7];
+typedef struct {
+    int id;
+    const char *name;
+    const unsigned char *oidDer;
+    size_t oidDerLength;
+    const unsigned char *order;
+    size_t scalarBytes;
+} StarkecdsaCurve;
+
+/* NULL for an id or OID this library does not support. oidBody is the OID's
+   content, without its tag and length bytes. */
+const StarkecdsaCurve *starkecdsaCurveById(int id);
+const StarkecdsaCurve *starkecdsaCurveByOid(const unsigned char *oidBody, size_t length);
+
 extern const unsigned char starkecdsaPublicKeyOidDer[9];
 
 /*
@@ -57,6 +80,26 @@ int starkecdsaIsZeroBytes(const unsigned char *value, size_t length);
 
 void starkecdsaSha256(const unsigned char *message, size_t length, unsigned char *digest);
 
+/*
+ * nist.c -- prime256v1 and secp384r1 on OpenSSL libcrypto, the only file that
+ * includes an OpenSSL header. Points are X then Y, secrets the curve's width,
+ * r and s right-aligned in STARKECDSA_MAX_SCALAR_BYTES. Each returns a
+ * STARKECDSA_* code: an invalid point is STARKECDSA_ERROR_CURVE, a signature
+ * that does not match STARKECDSA_ERROR_RANGE, a signature OpenSSL's DRBG could
+ * not draw a nonce for STARKECDSA_ERROR_ENTROPY, any other OpenSSL failure
+ * STARKECDSA_ERROR_INTERNAL.
+ */
+
+int starkecdsaNistPublicPoint(int curve, const unsigned char *secret, unsigned char *point);
+int starkecdsaNistCheckPoint(int curve, const unsigned char *point);
+int starkecdsaNistCompress(int curve, const unsigned char *point, unsigned char *compressed);
+int starkecdsaNistDecompress(int curve, const unsigned char *compressed, unsigned char *point);
+int starkecdsaNistSign(int curve, const unsigned char *secret, const unsigned char *digest, size_t digestLength,
+                       unsigned char *r, unsigned char *s);
+int starkecdsaNistVerify(int curve, const unsigned char *point, const unsigned char *digest, size_t digestLength,
+                         const unsigned char *r, const unsigned char *s);
+int starkecdsaSha384(const unsigned char *message, size_t length, unsigned char *digest);
+
 /* utils/binary.c */
 
 void starkecdsaHexFromBytes(const unsigned char *bytes, size_t length, char *out);
@@ -74,13 +117,16 @@ int starkecdsaDerReadSequence(const unsigned char *der, size_t length, const uns
 int starkecdsaDerReadTag(const unsigned char *der, size_t length, unsigned char tag,
                          const unsigned char **body, size_t *bodyLength, size_t *consumed);
 
-int starkecdsaDerWritePrivateKey(const unsigned char *secret, const unsigned char *point,
+/* The readers take the curve from the OID: any other OID is STARKECDSA_ERROR_CURVE. */
+int starkecdsaDerWritePrivateKey(const StarkecdsaCurve *curve, const unsigned char *secret, const unsigned char *point,
                                  unsigned char **out, size_t *outLength);
-int starkecdsaDerReadPrivateKey(const unsigned char *der, size_t length,
-                                unsigned char *secret, unsigned char *pointOrNull, int *hasPoint);
+int starkecdsaDerReadPrivateKey(const unsigned char *der, size_t length, const StarkecdsaCurve **curve,
+                                unsigned char *secret, unsigned char *point);
 
-int starkecdsaDerWritePublicKey(const unsigned char *point, unsigned char **out, size_t *outLength);
-int starkecdsaDerReadPublicKey(const unsigned char *der, size_t length, unsigned char *point);
+int starkecdsaDerWritePublicKey(const StarkecdsaCurve *curve, const unsigned char *point,
+                                unsigned char **out, size_t *outLength);
+int starkecdsaDerReadPublicKey(const unsigned char *der, size_t length, const StarkecdsaCurve **curve,
+                               unsigned char *point);
 
 /* r and s are right-aligned in STARKECDSA_MAX_SCALAR_BYTES; out has room for
    STARKECDSA_MAX_SIGNATURE_DER_BYTES. */

@@ -119,45 +119,62 @@ int starkecdsaDerReadSequence(const unsigned char *der, size_t available,
 
 /*
  * A BIT STRING holding a point carries a leading zero for the unused-bits
- * count, then the 0x04 uncompressed tag, then X and Y - and nothing else.
+ * count, then the 0x04 uncompressed tag, then X and Y at the curve's width -
+ * and nothing else.
  */
-static int readPointBitString(const unsigned char *der, size_t available, unsigned char *point)
+static int readPointBitString(const unsigned char *der, size_t available, const StarkecdsaCurve *curve,
+                              unsigned char *point)
 {
     const unsigned char *body = NULL;
     size_t bodyLength = 0;
+    size_t pointBytes = 2 * curve->scalarBytes;
     int status = readExact(der, available, TAG_BIT_STRING, &body, &bodyLength);
 
     if (status != STARKECDSA_OK) {
         return status;
     }
-    if (bodyLength != 2 + STARKECDSA_POINT_BYTES || body[0] != 0x00 || body[1] != 0x04) {
+    if (bodyLength != 2 + pointBytes || body[0] != 0x00 || body[1] != 0x04) {
         return STARKECDSA_ERROR_ENCODING;
     }
-    memcpy(point, body + 2, STARKECDSA_POINT_BYTES);
+    memcpy(point, body + 2, pointBytes);
     return STARKECDSA_OK;
 }
 
-static int matchesCurveOid(const unsigned char *oidBody, size_t oidLength)
+/* An OID element that must fill der exactly, looked up in the curve table. */
+static int readCurveOid(const unsigned char *der, size_t available, const StarkecdsaCurve **curve)
 {
-    return oidLength == sizeof(starkecdsaCurveOidDer) - 2
-        && memcmp(oidBody, starkecdsaCurveOidDer + 2, oidLength) == 0;
+    const unsigned char *oidBody = NULL;
+    size_t oidLength = 0;
+
+    if (readExact(der, available, TAG_OID, &oidBody, &oidLength) != STARKECDSA_OK) {
+        return STARKECDSA_ERROR_ENCODING;
+    }
+    *curve = starkecdsaCurveByOid(oidBody, oidLength);
+    if (*curve == NULL) {
+        return STARKECDSA_ERROR_CURVE;
+    }
+    return STARKECDSA_OK;
 }
 
-int starkecdsaDerReadPrivateKey(const unsigned char *der, size_t available,
-                                unsigned char *secret, unsigned char *pointOrNull, int *hasPoint)
+/*
+ * The curve OID is read before the secret's width is judged, so a key from an
+ * unsupported curve fails as STARKECDSA_ERROR_CURVE whatever its width. The
+ * secret is copied out last, once every structural check has passed.
+ */
+int starkecdsaDerReadPrivateKey(const unsigned char *der, size_t available, const StarkecdsaCurve **curve,
+                                unsigned char *secret, unsigned char *point)
 {
     const unsigned char *body = NULL;
     const unsigned char *cursor;
     const unsigned char *field = NULL;
-    const unsigned char *oidBody = NULL;
+    const unsigned char *secretField = NULL;
     size_t bodyLength = 0;
     size_t fieldLength = 0;
-    size_t oidLength = 0;
+    size_t secretLength = 0;
     size_t consumed = 0;
     size_t remaining;
+    size_t width;
     int status;
-
-    *hasPoint = 0;
 
     status = starkecdsaDerReadSequence(der, available, &body, &bodyLength);
     if (status != STARKECDSA_OK) {
@@ -177,16 +194,10 @@ int starkecdsaDerReadPrivateKey(const unsigned char *der, size_t available,
     cursor += consumed;
     remaining -= consumed;
 
-    status = starkecdsaDerReadTag(cursor, remaining, TAG_OCTET_STRING, &field, &fieldLength, &consumed);
+    status = starkecdsaDerReadTag(cursor, remaining, TAG_OCTET_STRING, &secretField, &secretLength, &consumed);
     if (status != STARKECDSA_OK) {
         return status;
     }
-    /* OpenSSL writes exactly 32 bytes; accept a shorter one left-padded. */
-    if (fieldLength == 0 || fieldLength > STARKECDSA_SECRET_BYTES) {
-        return STARKECDSA_ERROR_ENCODING;
-    }
-    memset(secret, 0, STARKECDSA_SECRET_BYTES);
-    memcpy(secret + (STARKECDSA_SECRET_BYTES - fieldLength), field, fieldLength);
     cursor += consumed;
     remaining -= consumed;
 
@@ -194,46 +205,42 @@ int starkecdsaDerReadPrivateKey(const unsigned char *der, size_t available,
        otherwise skip the one check that catches a key from another curve. */
     status = starkecdsaDerReadTag(cursor, remaining, TAG_CONTEXT_0, &field, &fieldLength, &consumed);
     if (status != STARKECDSA_OK) {
-        starkecdsaScrub(secret, STARKECDSA_SECRET_BYTES);
         return status;
     }
-    if (readExact(field, fieldLength, TAG_OID, &oidBody, &oidLength) != STARKECDSA_OK) {
-        starkecdsaScrub(secret, STARKECDSA_SECRET_BYTES);
-        return STARKECDSA_ERROR_ENCODING;
-    }
-    if (!matchesCurveOid(oidBody, oidLength)) {
-        starkecdsaScrub(secret, STARKECDSA_SECRET_BYTES);
-        return STARKECDSA_ERROR_CURVE;
+    status = readCurveOid(field, fieldLength, curve);
+    if (status != STARKECDSA_OK) {
+        return status;
     }
     cursor += consumed;
     remaining -= consumed;
+
+    /* OpenSSL writes the curve's full width; accept a shorter one left-padded. */
+    width = (*curve)->scalarBytes;
+    if (secretLength == 0 || secretLength > width) {
+        return STARKECDSA_ERROR_ENCODING;
+    }
 
     /* [1] public key - required too, so the key-pair check can never be
        skipped by leaving it out. */
     status = starkecdsaDerReadTag(cursor, remaining, TAG_CONTEXT_1, &field, &fieldLength, &consumed);
     if (status != STARKECDSA_OK) {
-        starkecdsaScrub(secret, STARKECDSA_SECRET_BYTES);
         return status;
     }
-    if (pointOrNull != NULL) {
-        status = readPointBitString(field, fieldLength, pointOrNull);
-        if (status != STARKECDSA_OK) {
-            starkecdsaScrub(secret, STARKECDSA_SECRET_BYTES);
-            return status;
-        }
-        *hasPoint = 1;
+    status = readPointBitString(field, fieldLength, *curve, point);
+    if (status != STARKECDSA_OK) {
+        return status;
     }
-    cursor += consumed;
-    remaining -= consumed;
-
-    if (remaining != 0) {
-        starkecdsaScrub(secret, STARKECDSA_SECRET_BYTES);
+    if (remaining != consumed) {
         return STARKECDSA_ERROR_ENCODING;
     }
+
+    memset(secret, 0, width);
+    memcpy(secret + (width - secretLength), secretField, secretLength);
     return STARKECDSA_OK;
 }
 
-int starkecdsaDerReadPublicKey(const unsigned char *der, size_t available, unsigned char *point)
+int starkecdsaDerReadPublicKey(const unsigned char *der, size_t available, const StarkecdsaCurve **curve,
+                               unsigned char *point)
 {
     const unsigned char *body = NULL;
     const unsigned char *algorithm = NULL;
@@ -263,16 +270,13 @@ int starkecdsaDerReadPublicKey(const unsigned char *der, size_t available, unsig
         || memcmp(oidBody, starkecdsaPublicKeyOidDer + 2, oidLength) != 0) {
         return STARKECDSA_ERROR_ENCODING;
     }
-    status = readExact(algorithm + inner, algorithmLength - inner, TAG_OID, &oidBody, &oidLength);
+    status = readCurveOid(algorithm + inner, algorithmLength - inner, curve);
     if (status != STARKECDSA_OK) {
         return status;
     }
-    if (!matchesCurveOid(oidBody, oidLength)) {
-        return STARKECDSA_ERROR_CURVE;
-    }
 
     /* the BIT STRING must be the last thing in the outer SEQUENCE */
-    return readPointBitString(body + consumed, bodyLength - consumed, point);
+    return readPointBitString(body + consumed, bodyLength - consumed, *curve, point);
 }
 
 /*
@@ -387,13 +391,14 @@ static size_t wrappedSize(size_t contentLength)
     return 1 + lengthHeaderSize(contentLength) + contentLength;
 }
 
-int starkecdsaDerWritePrivateKey(const unsigned char *secret, const unsigned char *point,
+int starkecdsaDerWritePrivateKey(const StarkecdsaCurve *curve, const unsigned char *secret, const unsigned char *point,
                                  unsigned char **out, size_t *outLength)
 {
+    size_t width = curve->scalarBytes;
     size_t versionSize = wrappedSize(1);
-    size_t secretSize = wrappedSize(STARKECDSA_SECRET_BYTES);
-    size_t oidSize = wrappedSize(sizeof(starkecdsaCurveOidDer));
-    size_t pointBitStringSize = wrappedSize(2 + STARKECDSA_POINT_BYTES);
+    size_t secretSize = wrappedSize(width);
+    size_t oidSize = wrappedSize(curve->oidDerLength);
+    size_t pointBitStringSize = wrappedSize(2 + 2 * width);
     size_t pointSize = wrappedSize(pointBitStringSize);
     size_t bodySize = versionSize + secretSize + oidSize + pointSize;
     size_t total = wrappedSize(bodySize);
@@ -409,31 +414,33 @@ int starkecdsaDerWritePrivateKey(const unsigned char *secret, const unsigned cha
     offset += writeHeader(buffer + offset, TAG_INTEGER, 1);
     buffer[offset++] = 0x01;
 
-    offset += writeHeader(buffer + offset, TAG_OCTET_STRING, STARKECDSA_SECRET_BYTES);
-    memcpy(buffer + offset, secret, STARKECDSA_SECRET_BYTES);
-    offset += STARKECDSA_SECRET_BYTES;
+    offset += writeHeader(buffer + offset, TAG_OCTET_STRING, width);
+    memcpy(buffer + offset, secret, width);
+    offset += width;
 
-    offset += writeHeader(buffer + offset, TAG_CONTEXT_0, sizeof(starkecdsaCurveOidDer));
-    memcpy(buffer + offset, starkecdsaCurveOidDer, sizeof(starkecdsaCurveOidDer));
-    offset += sizeof(starkecdsaCurveOidDer);
+    offset += writeHeader(buffer + offset, TAG_CONTEXT_0, curve->oidDerLength);
+    memcpy(buffer + offset, curve->oidDer, curve->oidDerLength);
+    offset += curve->oidDerLength;
 
     offset += writeHeader(buffer + offset, TAG_CONTEXT_1, pointBitStringSize);
-    offset += writeHeader(buffer + offset, TAG_BIT_STRING, 2 + STARKECDSA_POINT_BYTES);
+    offset += writeHeader(buffer + offset, TAG_BIT_STRING, 2 + 2 * width);
     buffer[offset++] = 0x00;
     buffer[offset++] = 0x04;
-    memcpy(buffer + offset, point, STARKECDSA_POINT_BYTES);
-    offset += STARKECDSA_POINT_BYTES;
+    memcpy(buffer + offset, point, 2 * width);
+    offset += 2 * width;
 
     *out = buffer;
     *outLength = offset;
     return STARKECDSA_OK;
 }
 
-int starkecdsaDerWritePublicKey(const unsigned char *point, unsigned char **out, size_t *outLength)
+int starkecdsaDerWritePublicKey(const StarkecdsaCurve *curve, const unsigned char *point,
+                                unsigned char **out, size_t *outLength)
 {
-    size_t algorithmBody = sizeof(starkecdsaPublicKeyOidDer) + sizeof(starkecdsaCurveOidDer);
+    size_t pointBytes = 2 * curve->scalarBytes;
+    size_t algorithmBody = sizeof(starkecdsaPublicKeyOidDer) + curve->oidDerLength;
     size_t algorithmSize = wrappedSize(algorithmBody);
-    size_t bitStringSize = wrappedSize(2 + STARKECDSA_POINT_BYTES);
+    size_t bitStringSize = wrappedSize(2 + pointBytes);
     size_t bodySize = algorithmSize + bitStringSize;
     size_t total = wrappedSize(bodySize);
     unsigned char *buffer = (unsigned char *)malloc(total);
@@ -447,14 +454,14 @@ int starkecdsaDerWritePublicKey(const unsigned char *point, unsigned char **out,
     offset += writeHeader(buffer + offset, TAG_SEQUENCE, algorithmBody);
     memcpy(buffer + offset, starkecdsaPublicKeyOidDer, sizeof(starkecdsaPublicKeyOidDer));
     offset += sizeof(starkecdsaPublicKeyOidDer);
-    memcpy(buffer + offset, starkecdsaCurveOidDer, sizeof(starkecdsaCurveOidDer));
-    offset += sizeof(starkecdsaCurveOidDer);
+    memcpy(buffer + offset, curve->oidDer, curve->oidDerLength);
+    offset += curve->oidDerLength;
 
-    offset += writeHeader(buffer + offset, TAG_BIT_STRING, 2 + STARKECDSA_POINT_BYTES);
+    offset += writeHeader(buffer + offset, TAG_BIT_STRING, 2 + pointBytes);
     buffer[offset++] = 0x00;
     buffer[offset++] = 0x04;
-    memcpy(buffer + offset, point, STARKECDSA_POINT_BYTES);
-    offset += STARKECDSA_POINT_BYTES;
+    memcpy(buffer + offset, point, pointBytes);
+    offset += pointBytes;
 
     *out = buffer;
     *outLength = offset;

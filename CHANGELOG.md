@@ -13,6 +13,13 @@ Given a version number MAJOR.MINOR.PATCH, increment:
 
 
 ## [Unreleased]
+### Added
+- secp384r1 (P-384) curve, signing and verifying with SHA-384 by default
+- prime256v1 (P-256) curve, signing and verifying with SHA-256
+### Changed
+- OpenSSL libcrypto 3.0 or later is now required, for prime256v1 and secp384r1
+- prime256v1 and secp384r1 key files load instead of failing with STARKECDSA_ERROR_CURVE
+- The signature range check against the key's curve moves from signature_from_der to verify; from_der refuses only zero, negative, zero-padded or wider-than-48-byte integers
 
 ## [0.1.1] - 2026-10-27
 ### Fixed

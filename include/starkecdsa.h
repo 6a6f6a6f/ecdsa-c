@@ -1,5 +1,6 @@
 /*
- * starkecdsa - ECDSA over secp256k1 for the Stark Bank and Stark Infra APIs.
+ * starkecdsa - ECDSA over secp256k1, prime256v1 (P-256) and secp384r1 (P-384)
+ * for the Stark Bank and Stark Infra APIs.
  *
  * This header is the ABI. It is deliberately restricted to constructs a C89
  * compiler accepts, so it can also be included by old toolchains, translated
@@ -24,6 +25,9 @@
  *     come back as a return code.
  *   - the library is safe to call from several threads at once: its only
  *     shared state is initialized exactly once and never changes afterwards.
+ *     prime256v1 and secp384r1 run on OpenSSL libcrypto 3.0 or later, whose
+ *     process-wide state OpenSSL owns; this library adds none to it and leaves
+ *     nothing of its own on the calling thread's OpenSSL error queue.
  *     Secrets live in ordinary heap memory: they are wiped when released but
  *     not locked against paging or core dumps.
  */
@@ -72,6 +76,15 @@ extern "C" {
 #define STARKECDSA_ERROR_INTERNAL    (-8)
 
 /*
+ * Curve ids. Entry points without _on_curve mean secp256k1, and the PEM and
+ * DER readers take the curve from the key's OID. Any other curve, and any
+ * other id, is STARKECDSA_ERROR_CURVE.
+ */
+#define STARKECDSA_CURVE_SECP256K1    1
+#define STARKECDSA_CURVE_PRIME256V1   2
+#define STARKECDSA_CURVE_SECP384R1    3
+
+/*
  * Bumped only when the layout or meaning of anything above changes. A caller
  * that links against a different major than it compiled with should refuse to
  * run rather than trust the symbols it resolved.
@@ -98,18 +111,26 @@ STARKECDSA_API void STARKECDSA_CALL starkecdsa_free(void *pointer);
    encodings; harmless for anything else. */
 STARKECDSA_API void STARKECDSA_CALL starkecdsa_free_secret(void *pointer, size_t length);
 
+/* "secp256k1", "prime256v1" or "secp384r1"; NULL for any other id. */
+STARKECDSA_API const char *STARKECDSA_CALL starkecdsa_curve_name(int curve);
+
 /* ------------------------------------------------------------ private key */
 
 STARKECDSA_API int STARKECDSA_CALL starkecdsa_private_key_new(starkecdsa_private_key **out);
+STARKECDSA_API int STARKECDSA_CALL starkecdsa_private_key_new_on_curve(int curve, starkecdsa_private_key **out);
 STARKECDSA_API int STARKECDSA_CALL starkecdsa_private_key_from_pem(const char *pem, starkecdsa_private_key **out);
 STARKECDSA_API int STARKECDSA_CALL starkecdsa_private_key_from_der(const unsigned char *der, size_t der_len, starkecdsa_private_key **out);
 STARKECDSA_API int STARKECDSA_CALL starkecdsa_private_key_from_string(const char *hex, starkecdsa_private_key **out);
+STARKECDSA_API int STARKECDSA_CALL starkecdsa_private_key_from_string_on_curve(const char *hex, int curve, starkecdsa_private_key **out);
 
 STARKECDSA_API int STARKECDSA_CALL starkecdsa_private_key_to_pem(const starkecdsa_private_key *key, char **out);
 STARKECDSA_API int STARKECDSA_CALL starkecdsa_private_key_to_der(const starkecdsa_private_key *key, unsigned char **out, size_t *out_len);
 STARKECDSA_API int STARKECDSA_CALL starkecdsa_private_key_to_string(const starkecdsa_private_key *key, char **out);
 
 STARKECDSA_API int STARKECDSA_CALL starkecdsa_private_key_public_key(const starkecdsa_private_key *key, starkecdsa_public_key **out);
+
+/* A STARKECDSA_CURVE_* id, or STARKECDSA_ERROR_ARGUMENT for a null key. */
+STARKECDSA_API int STARKECDSA_CALL starkecdsa_private_key_curve(const starkecdsa_private_key *key);
 
 /* Zeroes the secret before releasing it. */
 STARKECDSA_API void STARKECDSA_CALL starkecdsa_private_key_free(starkecdsa_private_key *key);
@@ -119,12 +140,17 @@ STARKECDSA_API void STARKECDSA_CALL starkecdsa_private_key_free(starkecdsa_priva
 STARKECDSA_API int STARKECDSA_CALL starkecdsa_public_key_from_pem(const char *pem, starkecdsa_public_key **out);
 STARKECDSA_API int STARKECDSA_CALL starkecdsa_public_key_from_der(const unsigned char *der, size_t der_len, starkecdsa_public_key **out);
 STARKECDSA_API int STARKECDSA_CALL starkecdsa_public_key_from_string(const char *hex, starkecdsa_public_key **out);
+STARKECDSA_API int STARKECDSA_CALL starkecdsa_public_key_from_string_on_curve(const char *hex, int curve, starkecdsa_public_key **out);
 STARKECDSA_API int STARKECDSA_CALL starkecdsa_public_key_from_compressed(const char *hex, starkecdsa_public_key **out);
+STARKECDSA_API int STARKECDSA_CALL starkecdsa_public_key_from_compressed_on_curve(const char *hex, int curve, starkecdsa_public_key **out);
 
 STARKECDSA_API int STARKECDSA_CALL starkecdsa_public_key_to_pem(const starkecdsa_public_key *key, char **out);
 STARKECDSA_API int STARKECDSA_CALL starkecdsa_public_key_to_der(const starkecdsa_public_key *key, unsigned char **out, size_t *out_len);
 STARKECDSA_API int STARKECDSA_CALL starkecdsa_public_key_to_string(const starkecdsa_public_key *key, char **out);
 STARKECDSA_API int STARKECDSA_CALL starkecdsa_public_key_to_compressed(const starkecdsa_public_key *key, char **out);
+
+/* A STARKECDSA_CURVE_* id, or STARKECDSA_ERROR_ARGUMENT for a null key. */
+STARKECDSA_API int STARKECDSA_CALL starkecdsa_public_key_curve(const starkecdsa_public_key *key);
 
 STARKECDSA_API void STARKECDSA_CALL starkecdsa_public_key_free(starkecdsa_public_key *key);
 
@@ -134,7 +160,10 @@ STARKECDSA_API void STARKECDSA_CALL starkecdsa_public_key_free(starkecdsa_public
  * The Digital-Signature request header carries the BARE DER sequence: pass 0.
  * The Stark API parses it without a recovery byte and rejects one that has it.
  * with_recovery_id = 1 prepends 27 + recoveryId, for callers that need the
- * recoverable form for their own purposes; it is never sent to Stark.
+ * recoverable form for their own purposes; it is never sent to Stark. It
+ * fails for a signature without a recovery id: starkecdsa_sign gives one only
+ * on secp256k1, and from_der keeps the recovery byte it was given, whatever
+ * the curve, since a parsed signature does not know its curve.
  */
 STARKECDSA_API int STARKECDSA_CALL starkecdsa_signature_to_der(const starkecdsa_signature *signature, int with_recovery_id, unsigned char **out, size_t *out_len);
 STARKECDSA_API int STARKECDSA_CALL starkecdsa_signature_to_base64(const starkecdsa_signature *signature, int with_recovery_id, char **out);
@@ -150,17 +179,22 @@ STARKECDSA_API void STARKECDSA_CALL starkecdsa_signature_free(starkecdsa_signatu
 /* ------------------------------------------------------------------- sign */
 
 /*
- * Hashes message with SHA-256 and signs it. The nonce follows hedged
- * RFC 6979: deterministic derivation with fresh entropy mixed in, so a
- * repeated message does not repeat the signature while a failing system RNG
- * still cannot leak the key. s is normalized to the lower half of the order.
+ * Hashes message with the key's curve default -- SHA-256 on secp256k1 and
+ * prime256v1, SHA-384 on secp384r1 -- and signs it. The nonce is hedged on
+ * every curve: on secp256k1 it follows RFC 6979 with fresh entropy mixed in,
+ * and on prime256v1 and secp384r1 OpenSSL derives it from the key, the digest
+ * and fresh randomness. Either way a repeated message does not repeat the
+ * signature, while a failing system RNG still cannot leak the key. s is
+ * normalized to the lower half of the order.
  */
 STARKECDSA_API int STARKECDSA_CALL starkecdsa_sign(const unsigned char *message, size_t message_len, const starkecdsa_private_key *key, starkecdsa_signature **out);
 
 /*
- * Returns STARKECDSA_OK when the signature is valid, STARKECDSA_ERROR_RANGE
- * when it is well-formed but does not match, or another negative code when an
- * argument is unusable. Never returns OK on a malformed input.
+ * Hashes message as starkecdsa_sign does for the key's curve. Returns
+ * STARKECDSA_OK when the signature is valid, STARKECDSA_ERROR_RANGE when it is
+ * well-formed but does not match -- including an r or s that is not below the
+ * key's order, or a signature made on another curve -- or another negative
+ * code when an argument is unusable. Never returns OK on a malformed input.
  */
 STARKECDSA_API int STARKECDSA_CALL starkecdsa_verify(const unsigned char *message, size_t message_len, const starkecdsa_signature *signature, const starkecdsa_public_key *key);
 

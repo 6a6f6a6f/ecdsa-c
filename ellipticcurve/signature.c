@@ -8,28 +8,15 @@
  * an s in the upper half of the range, and rewriting it to the lower half
  * would still verify but would no longer reproduce the bytes we were handed.
  * Normalization happens transiently inside verify instead.
+ *
+ * A signature does not know its curve, so reading one checks only what no
+ * curve accepts; whether r and s are below the order is decided by verify,
+ * against the key's curve.
  */
-
-#define WIDTH_GAP (STARKECDSA_MAX_SCALAR_BYTES - STARKECDSA_SECRET_BYTES)
-
-/* The codec works on the widest scalar; a secp256k1 value sits right-aligned. */
-static void widen(const unsigned char *value, unsigned char *wide)
-{
-    memset(wide, 0, WIDTH_GAP);
-    memcpy(wide + WIDTH_GAP, value, STARKECDSA_SECRET_BYTES);
-}
-
-static int belowOrder(const unsigned char *wide)
-{
-    return starkecdsaIsZeroBytes(wide, WIDTH_GAP)
-        && starkecdsaCompareBytes(wide + WIDTH_GAP, starkecdsaCurveOrder, STARKECDSA_SECRET_BYTES) < 0;
-}
 
 int starkecdsa_signature_to_der(const starkecdsa_signature *signature, int with_recovery_id,
                                 unsigned char **out, size_t *out_len)
 {
-    unsigned char r[STARKECDSA_MAX_SCALAR_BYTES];
-    unsigned char s[STARKECDSA_MAX_SCALAR_BYTES];
     unsigned char encoded[STARKECDSA_MAX_SIGNATURE_DER_BYTES];
     size_t encodedLength = 0;
     unsigned char *buffer;
@@ -43,9 +30,7 @@ int starkecdsa_signature_to_der(const starkecdsa_signature *signature, int with_
         return STARKECDSA_ERROR_RANGE;
     }
 
-    widen(signature->r, r);
-    widen(signature->s, s);
-    starkecdsaDerWriteSignature(r, s, encoded, &encodedLength);
+    starkecdsaDerWriteSignature(signature->r, signature->s, encoded, &encodedLength);
 
     buffer = (unsigned char *)malloc(encodedLength + 1);
     if (buffer == NULL) {
@@ -90,16 +75,13 @@ int starkecdsa_signature_from_der(const unsigned char *der, size_t der_len, int 
     if (status != STARKECDSA_OK) {
         return status;
     }
-    if (!belowOrder(r) || !belowOrder(s)) {
-        return STARKECDSA_ERROR_RANGE;
-    }
 
     signature = (starkecdsa_signature *)malloc(sizeof(*signature));
     if (signature == NULL) {
         return STARKECDSA_ERROR_MEMORY;
     }
-    memcpy(signature->r, r + WIDTH_GAP, STARKECDSA_SECRET_BYTES);
-    memcpy(signature->s, s + WIDTH_GAP, STARKECDSA_SECRET_BYTES);
+    memcpy(signature->r, r, sizeof(r));
+    memcpy(signature->s, s, sizeof(s));
     signature->recoveryId = recoveryId;
     *out = signature;
     return STARKECDSA_OK;

@@ -1,11 +1,11 @@
 /*
- * secp256k1 constants, the one libsecp256k1 context the library shares, and
- * the entropy source.
+ * The curve table, the one libsecp256k1 context the library shares, and the
+ * entropy source.
  *
- * Only the order is kept as bytes: every other curve parameter lives inside
- * libsecp256k1, and duplicating them here would invite the two copies to
- * disagree. The order is needed because range checks on a secret happen before
- * libsecp256k1 ever sees it.
+ * Only the order and the OID are kept as bytes: every other curve parameter
+ * lives inside libsecp256k1 or OpenSSL, and duplicating them here would invite
+ * the two copies to disagree. The order is needed because range checks on a
+ * secret, and on a signature's r and s, happen before either library sees them.
  */
 
 #if defined(__linux__)
@@ -18,22 +18,82 @@
 #include "secp256k1.h"
 
 /* n = FFFFFFFF FFFFFFFF FFFFFFFF FFFFFFFE BAAEDCE6 AF48A03B BFD25E8C D0364141 */
-const unsigned char starkecdsaCurveOrder[STARKECDSA_SECRET_BYTES] = {
+static const unsigned char secp256k1Order[32] = {
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe,
     0xba, 0xae, 0xdc, 0xe6, 0xaf, 0x48, 0xa0, 0x3b,
     0xbf, 0xd2, 0x5e, 0x8c, 0xd0, 0x36, 0x41, 0x41
 };
 
-/* OBJECT IDENTIFIER 1.3.132.0.10, the secp256k1 curve */
-const unsigned char starkecdsaCurveOidDer[7] = {
+/* OBJECT IDENTIFIER 1.3.132.0.10 */
+static const unsigned char secp256k1Oid[7] = {
     0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x0a
 };
+
+/* n = FFFFFFFF 00000000 FFFFFFFF FFFFFFFF BCE6FAAD A7179E84 F3B9CAC2 FC632551 */
+static const unsigned char prime256v1Order[32] = {
+    0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84,
+    0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63, 0x25, 0x51
+};
+
+/* OBJECT IDENTIFIER 1.2.840.10045.3.1.7 */
+static const unsigned char prime256v1Oid[10] = {
+    0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07
+};
+
+/* n = FFFFFFFF FFFFFFFF FFFFFFFF FFFFFFFF FFFFFFFF FFFFFFFF
+       C7634D81 F4372DDF 581A0DB2 48B0A77A ECEC196A CCC52973 */
+static const unsigned char secp384r1Order[48] = {
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xc7, 0x63, 0x4d, 0x81, 0xf4, 0x37, 0x2d, 0xdf,
+    0x58, 0x1a, 0x0d, 0xb2, 0x48, 0xb0, 0xa7, 0x7a,
+    0xec, 0xec, 0x19, 0x6a, 0xcc, 0xc5, 0x29, 0x73
+};
+
+/* OBJECT IDENTIFIER 1.3.132.0.34 */
+static const unsigned char secp384r1Oid[7] = {
+    0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22
+};
+
+static const StarkecdsaCurve curves[] = {
+    {STARKECDSA_CURVE_SECP256K1, "secp256k1", secp256k1Oid, sizeof(secp256k1Oid), secp256k1Order, 32},
+    {STARKECDSA_CURVE_PRIME256V1, "prime256v1", prime256v1Oid, sizeof(prime256v1Oid), prime256v1Order, 32},
+    {STARKECDSA_CURVE_SECP384R1, "secp384r1", secp384r1Oid, sizeof(secp384r1Oid), secp384r1Order, 48}
+};
+
+#define CURVE_COUNT (sizeof(curves) / sizeof(curves[0]))
 
 /* OBJECT IDENTIFIER 1.2.840.10045.2.1, id-ecPublicKey */
 const unsigned char starkecdsaPublicKeyOidDer[9] = {
     0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01
 };
+
+const StarkecdsaCurve *starkecdsaCurveById(int id)
+{
+    size_t index;
+    for (index = 0; index < CURVE_COUNT; index++) {
+        if (curves[index].id == id) {
+            return &curves[index];
+        }
+    }
+    return NULL;
+}
+
+const StarkecdsaCurve *starkecdsaCurveByOid(const unsigned char *oidBody, size_t length)
+{
+    size_t index;
+    for (index = 0; index < CURVE_COUNT; index++) {
+        const StarkecdsaCurve *curve = &curves[index];
+        if (length == curve->oidDerLength - 2 && memcmp(oidBody, curve->oidDer + 2, length) == 0) {
+            return curve;
+        }
+    }
+    return NULL;
+}
 
 /* -------------------------------------------------------------- entropy */
 
@@ -196,6 +256,15 @@ const char *starkecdsa_version(void)
     return STARKECDSA_VERSION;
 }
 
+const char *starkecdsa_curve_name(int curve)
+{
+    const StarkecdsaCurve *domain = starkecdsaCurveById(curve);
+    if (domain == NULL) {
+        return NULL;
+    }
+    return domain->name;
+}
+
 const char *starkecdsa_strerror(int code)
 {
     switch (code) {
@@ -214,7 +283,7 @@ const char *starkecdsa_strerror(int code)
     case STARKECDSA_ERROR_KEY_PAIR:
         return "the public key does not match the private key it was stored with";
     case STARKECDSA_ERROR_CURVE:
-        return "the key was issued for a curve other than secp256k1";
+        return "the curve is not supported, or the point is not on it";
     case STARKECDSA_ERROR_INTERNAL:
         return "the elliptic curve library rejected an operation";
     default:

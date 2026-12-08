@@ -22,13 +22,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install libsecp256k1
+      - name: Install libsecp256k1 and OpenSSL
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
             sudo apt-get update
-            sudo apt-get install -y libsecp256k1-dev valgrind
+            sudo apt-get install -y libsecp256k1-dev libssl-dev valgrind
           else
-            brew install secp256k1
+            brew install secp256k1 openssl@3
           fi
 
       - name: Static library and suite
@@ -49,3 +49,52 @@ jobs:
           make clean
           make test
           valgrind --error-exitcode=1 --leak-check=full --errors-for-leak-kinds=definite ./tests/run
+
+  # MSYS2 UCRT64 builds and runs the static suite with MinGW-w64 against
+  # OpenSSL from MSYS2, using the MSYS2 the runner image ships at C:\msys64
+  # (the org allows only GitHub-owned actions). MSYS2 packages no libsecp256k1,
+  # so it is built from the release the C SDK bundles use, with the recovery
+  # module this library needs.
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: C:\msys64\usr\bin\bash.exe -leo pipefail {0}
+    env:
+      MSYSTEM: UCRT64
+      CHERE_INVOKING: 1
+    steps:
+      # The fixtures are compared byte for byte, so they keep their LF endings.
+      - name: Keep committed line endings
+        shell: pwsh
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          repository: bitcoin-core/secp256k1
+          ref: 1a53f4961f337b4d166c25fce72ef0dc88806618 # v0.7.1
+          path: secp256k1-source
+          persist-credentials: false
+
+      - name: MinGW-w64 toolchain and OpenSSL
+        run: |
+          pacman -Sy --noconfirm
+          pacman -S --noconfirm --needed make mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake \
+            mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-openssl
+          gcc --version | head -1
+
+      - name: Build libsecp256k1 into the UCRT64 prefix
+        run: |
+          cmake -S secp256k1-source -B secp256k1-build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_INSTALL_PREFIX="$(cygpath -m /ucrt64)" -DSECP256K1_ENABLE_MODULE_RECOVERY=ON \
+                -DSECP256K1_BUILD_TESTS=OFF -DSECP256K1_BUILD_EXHAUSTIVE_TESTS=OFF -DSECP256K1_BUILD_BENCHMARK=OFF \
+                -DSECP256K1_BUILD_CTIME_TESTS=OFF
+          cmake --build secp256k1-build
+          cmake --install secp256k1-build
+
+      - name: Static library and suite
+        run: make test SECP256K1_PREFIX=/ucrt64 OPENSSL_PREFIX=/ucrt64
